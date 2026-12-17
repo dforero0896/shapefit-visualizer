@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
   ResponsiveContainer, ReferenceLine
@@ -12,6 +12,108 @@ import {
   type ShapeFitParams,
   type PowerSpectrumResult,
 } from './powerSpectrum';
+
+// ─── Color theme ────────────────────────────────────────────────────────────
+
+type ThemeMode = 'light' | 'dark';
+
+interface ThemePalette {
+  isDark: boolean;
+  grid: string;
+  axis: string;
+  label: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+  refLine: string;
+  kpLine: string;
+  blue: string;
+  red: string;
+  purple: string;
+  cardBg: string;
+}
+
+const PALETTES: Record<ThemeMode, ThemePalette> = {
+  dark: {
+    isDark: true,
+    grid: '#1c2430',
+    axis: '#6B7280',
+    label: '#9CA3AF',
+    tooltipBg: '#0b0f14',
+    tooltipBorder: '#2a3342',
+    tooltipText: '#f3f4f6',
+    refLine: '#374151',
+    kpLine: '#fbbf24',
+    blue: '#60A5FA',
+    red: '#F87171',
+    purple: '#A855F7',
+    cardBg: '#0d1117',
+  },
+  light: {
+    isDark: false,
+    grid: '#e2e8f0',
+    axis: '#64748b',
+    label: '#475569',
+    tooltipBg: '#ffffff',
+    tooltipBorder: '#cbd5e1',
+    tooltipText: '#0f172a',
+    refLine: '#94a3b8',
+    kpLine: '#b45309',
+    blue: '#2563eb',
+    red: '#dc2626',
+    purple: '#9333ea',
+    cardBg: '#ffffff',
+  },
+};
+
+function applyThemeToDOM(theme: ThemeMode) {
+  document.documentElement.classList.remove('light', 'dark');
+  document.documentElement.classList.add(theme);
+  document.documentElement.setAttribute('data-theme', theme);
+}
+
+function useColorScheme(): ThemeMode {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    if (typeof document !== 'undefined') {
+      if (document.documentElement.classList.contains('dark')) return 'dark';
+      if (document.documentElement.classList.contains('light')) return 'light';
+    }
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    let parentTheme: ThemeMode | null = null;
+
+    const handleMediaChange = (event: MediaQueryListEvent) => {
+      if (parentTheme) return;
+      const next: ThemeMode = event.matches ? 'dark' : 'light';
+      applyThemeToDOM(next);
+      setTheme(next);
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+        const next: ThemeMode = event.data.theme;
+        parentTheme = next;
+        applyThemeToDOM(next);
+        setTheme(next);
+      }
+    };
+
+    media.addEventListener?.('change', handleMediaChange);
+    window.addEventListener('message', handleMessage);
+    return () => {
+      media.removeEventListener?.('change', handleMediaChange);
+      window.removeEventListener('message', handleMessage);
+    };
+  }, []);
+
+  return theme;
+}
 
 // ─── Slider Component ───────────────────────────────────────────────────────
 
@@ -47,7 +149,7 @@ function Slider({ label, value, min, max, step, onChange, latex, description }: 
         onChange={(e) => onChange(parseFloat(e.target.value))}
         className="w-full h-2 rounded-lg appearance-none cursor-pointer"
         style={{
-          background: `linear-gradient(to right, #3b82f6 0%, #3b82f6 ${pct}%, #374151 ${pct}%, #374151 100%)`
+          background: `linear-gradient(to right, #3b82f6 0%, #3b82f6 ${pct}%, var(--slider-track) ${pct}%, var(--slider-track) 100%)`
         }}
       />
       {description && <p className="text-xs text-gray-500 mt-0.5 italic">{description}</p>}
@@ -92,20 +194,38 @@ function viridisColor(t: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
+function sweepColor(t: number, isDark: boolean): string {
+  if (isDark) return viridisColor(t);
+  // Darker, higher-contrast palette on white backgrounds
+  t = Math.max(0, Math.min(1, t));
+  const stops = [
+    [37, 99, 235],
+    [8, 145, 178],
+    [22, 163, 74],
+    [202, 138, 4],
+    [220, 38, 38],
+  ];
+  const scaled = t * (stops.length - 1);
+  const idx = Math.min(Math.floor(scaled), stops.length - 2);
+  const frac = scaled - idx;
+  const rgb = stops[idx].map((v, j) => Math.round(v + (stops[idx + 1][j] - v) * frac));
+  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+}
+
 // ─── Download helper ────────────────────────────────────────────────────────
 
-function downloadSVG(elementId: string, filename: string) {
+function downloadSVG(elementId: string, filename: string, backgroundColor: string) {
   const svgElement = document.querySelector(`#${elementId} svg`);
   if (!svgElement) return;
   
   const clone = svgElement.cloneNode(true) as SVGElement;
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   
-  // Add white background
+  // Add opaque background matching the current theme
   const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
   bg.setAttribute('width', '100%');
   bg.setAttribute('height', '100%');
-  bg.setAttribute('fill', '#111827');
+  bg.setAttribute('fill', backgroundColor);
   clone.insertBefore(bg, clone.firstChild);
   
   const svgData = new XMLSerializer().serializeToString(clone);
@@ -124,6 +244,9 @@ function downloadSVG(elementId: string, filename: string) {
 // ─── Main App ───────────────────────────────────────────────────────────────
 
 export default function App() {
+  const theme = useColorScheme();
+  const isDark = theme === 'dark';
+  const palette = PALETTES[theme];
   const [cosmo, setCosmo] = useState<CosmoParams>({ ...DEFAULT_COSMO });
   const [shapefit, setShapefit] = useState<ShapeFitParams>({ ...DEFAULT_SHAPEFIT });
   const [redshift, setRedshift] = useState(0.5);
@@ -254,7 +377,7 @@ export default function App() {
     const lines = values.map((val, idx) => ({
       value: val,
       label: range.label,
-      color: viridisColor(idx / (nLines - 1)),
+      color: sweepColor(idx / (nLines - 1), isDark),
       dataKey: `line_${idx}`,
     }));
     
@@ -290,7 +413,7 @@ export default function App() {
     }
     
     return { lines, combinedData };
-  }, [showSweep, sweepParam, sweepType, cosmo, shapefit, redshift, plotMode]);
+  }, [showSweep, sweepParam, sweepType, cosmo, shapefit, redshift, plotMode, isDark]);
 
   // Compute ratio to fiducial (middle line) for sweep plot
   const sweepRatioData = useMemo(() => {
@@ -337,6 +460,12 @@ export default function App() {
     );
   }, [result, extractionRef, modeTab, cosmo, shapefit.kp, shapefit.dn, redshift]);
 
+  const templateModified = useMemo(() => {
+    return (Object.keys(DEFAULT_SHAPEFIT) as (keyof ShapeFitParams)[]).some(
+      key => shapefit[key] !== DEFAULT_SHAPEFIT[key]
+    );
+  }, [shapefit]);
+
   const plotLabel = (useNonlinear ? 'Nonlinear ' : 'Linear ') + 
                     (plotMode === 'pk' ? 'P(k) [(Mpc/h)³]' :
                      plotMode === 'kpk' ? 'k·P(k) [(Mpc/h)²]' :
@@ -347,7 +476,7 @@ export default function App() {
       {/* Header */}
       <header className="bg-gray-800/80 backdrop-blur-sm border-b border-gray-700 px-4 sm:px-6 py-3 sticky top-0 z-10">
         <div className="max-w-[1800px] mx-auto">
-          <h1 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-100 flex items-center gap-2">
             <span className="text-2xl">📊</span>
             Linear Power Spectrum Explorer
           </h1>
@@ -605,7 +734,7 @@ export default function App() {
                 {plotMode === 'kpk' && <span className="text-xs text-gray-500">(linear scales)</span>}
               </h3>
               <button
-                onClick={() => downloadSVG('main-pk-plot', `power-spectrum-${plotMode}-${useNonlinear ? 'nonlinear' : 'linear'}.svg`)}
+                onClick={() => downloadSVG('main-pk-plot', `power-spectrum-${plotMode}-${useNonlinear ? 'nonlinear' : 'linear'}.svg`, palette.cardBg)}
                 className="px-3 py-1.5 text-xs rounded-md bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors flex items-center gap-1"
                 title="Download as SVG"
               >
@@ -617,37 +746,37 @@ export default function App() {
             </div>
             <ResponsiveContainer width="100%" height={400}>
               <LineChart data={chartData} margin={{ top: 10, right: 30, left: 20, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+                <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
                 <XAxis
                   dataKey="k"
                   scale={plotMode === 'kpk' ? 'linear' : 'log'}
                   domain={plotMode === 'kpk' ? [0.02, 0.3] : [0.005, 0.5]}
                   ticks={plotMode === 'kpk' ? [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3] : [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]}
                   tickFormatter={(v) => v.toString()}
-                  stroke="#6B7280"
-                  label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: '#9CA3AF', fontSize: 12 } }}
+                  stroke={palette.axis}
+                  label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: palette.label, fontSize: 12 } }}
                 />
                 <YAxis
                   scale={plotMode === 'kpk' ? 'linear' : 'log'}
                   domain={plotMode === 'kpk' ? ['auto', 'auto'] : ['auto', 'auto']}
-                  stroke="#6B7280"
+                  stroke={palette.axis}
                   tickFormatter={plotMode === 'kpk' ? (v) => v.toFixed(1) : (v) => v.toExponential(1)}
-                  label={{ value: plotLabel, angle: -90, position: 'insideLeft', offset: -5, style: { fill: '#9CA3AF', fontSize: 11 } }}
+                  label={{ value: plotLabel, angle: -90, position: 'insideLeft', offset: -5, style: { fill: palette.label, fontSize: 11 } }}
                 />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 12 }}
+                  contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 12 }}
                   labelFormatter={(v) => `k = ${(v as number).toFixed(4)} h/Mpc`}
                   formatter={(value: number, name: string) => [plotMode === 'kpk' ? value.toFixed(2) : value.toExponential(3), name]}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <ReferenceLine x={shapefit.kp} stroke="#fbbf24" strokeDasharray="5 5" strokeWidth={1.5}
-                  label={{ value: `k_p=${shapefit.kp}`, fill: '#fbbf24', fontSize: 10, position: 'top' }} />
-                <Line type="monotone" dataKey="fiducial" name="P_fid(k)" stroke="#60A5FA" strokeWidth={2.5} dot={false} />
-                <Line type="monotone" dataKey="modified" name="P(k) [modified]" stroke="#F87171" strokeWidth={2.5} dot={false} />
-                <Line type="monotone" dataKey="noWiggleFid" name="P_now,fid(k)" stroke="#60A5FA" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
-                <Line type="monotone" dataKey="noWiggleMod" name="P_now(k) [modified]" stroke="#F87171" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+                <ReferenceLine x={shapefit.kp} stroke={palette.kpLine} strokeDasharray="5 5" strokeWidth={1.5}
+                  label={{ value: `k_p=${shapefit.kp}`, fill: palette.kpLine, fontSize: 10, position: 'top' }} />
+                <Line type="monotone" dataKey="fiducial" name="P_fid(k)" stroke={palette.blue} strokeWidth={2.5} dot={false} />
+                <Line type="monotone" dataKey="modified" name="P(k) [modified]" stroke={palette.red} strokeWidth={2.5} dot={false} />
+                <Line type="monotone" dataKey="noWiggleFid" name="P_now,fid(k)" stroke={palette.blue} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+                <Line type="monotone" dataKey="noWiggleMod" name="P_now(k) [modified]" stroke={palette.red} strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
                 {showTangent && (
-                  <Line type="monotone" dataKey="tangent" name={`Tangent (δm=${shapefit.dm.toFixed(3)})`} stroke="#A855F7" strokeWidth={2} strokeDasharray="8 4" dot={false} />
+                  <Line type="monotone" dataKey="tangent" name={`Tangent (δm=${shapefit.dm.toFixed(3)})`} stroke={palette.purple} strokeWidth={2} strokeDasharray="8 4" dot={false} />
                 )}
               </LineChart>
             </ResponsiveContainer>
@@ -658,62 +787,75 @@ export default function App() {
             <div className="bg-gray-800 rounded-xl border border-gray-700 p-4 mb-4 shadow-xl">
               <h3 className="text-sm font-semibold text-gray-300 mb-3 flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Extracted ShapeFit Parameters (desilike ShapeFitTheory)
+                Extracted ShapeFit Parameters
+                <span className="text-xs font-normal text-gray-500">(one-way: cosmology → ShapeFit, desilike ShapeFitTheory)</span>
               </h3>
-              <p className="text-xs text-gray-400 mb-4">
-                Extracted from the <span className="text-gray-300">unmodified</span> linear power spectra of the current
-                cosmology relative to the fixed Planck 2018 fiducial (Ω<sub>cdm</sub>=0.26138, Ω<sub>b</sub>=0.04922,
-                total Ω<sub>m</sub>=0.3106, h=0.6766, n<sub>s</sub>=0.9665, σ<sub>8</sub>=0.8102), following desilike&apos;s
-                <code>ShapeFitTheory</code>.
-                ShapeFit template sliders do not enter the extraction — only whether the template δn slider is non-zero
-                selects <code>n_varied</code>. Template values are shown for comparison; purely cosmological parameters
-                such as δn are expected to respond to cosmology, not to template modifications.
-              </p>
+              <div className="mb-4 rounded-lg border border-blue-800/50 bg-blue-900/20 p-3 text-xs text-gray-300 space-y-1">
+                <p>
+                  <span className="font-semibold text-blue-300">These cards are not fitted to the modified curve shown in Template Mode.</span>{' '}
+                  They map the <span className="font-semibold">unmodified cosmology spectrum</span> onto ShapeFit parameters
+                  relative to the fixed Planck 2018 fiducial (Ω<sub>cdm</sub>=0.26138, Ω<sub>b</sub>=0.04922,
+                  total Ω<sub>m</sub>=0.3106, h=0.6766, n<sub>s</sub>=0.9665, σ<sub>8</sub>=0.8102).
+                </p>
+                <p className="text-gray-400">
+                  Change <span className="font-semibold">cosmology or redshift sliders</span> to update these values. ShapeFit template sliders
+                  are comparison inputs only and do not drive the extraction; the sole exception is whether template δn is exactly zero,
+                  which selects <code>n_varied</code>.
+                </p>
+              </div>
+              {templateModified && (
+                <div className="mb-4 rounded-lg border border-orange-800/30 bg-orange-900/20 p-3 text-xs text-orange-300">
+                  <span className="font-semibold">Template sliders are modified — extracted cards intentionally stay unchanged.</span>{' '}
+                  This is the expected behaviour of a cosmology → ShapeFit extraction, not a caching bug. Template modifications
+                  affect the plotted spectrum and the &ldquo;Template&rdquo; values only; change the cosmology to see the extracted
+                  parameters respond.
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δm (slope diff at k<sub>p</sub>/s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dm.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dm.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.dm.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δn (n<sub>s</sub> − n<sub>s,fid</sub>)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dn.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dn.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.dn.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δA (A<sub>p</sub>/A<sub>p,fid</sub>, A<sub>p</sub>=P<sub>now</sub>(k<sub>p</sub>/s)/s³)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dA.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dA.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.dA.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δc (curvature diff at k<sub>p</sub>/s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dc.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dc.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.dc.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δε (turnover shift + ln s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.deps.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.deps.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.deps.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δγ (phase-detrended RMS wiggle depth − 1)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dgam.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dgam.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.dgam.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">δf (growth rate × amplitude)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.df.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.df.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.df.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">q<sub>∥</sub> = (D<sub>H</sub>/r<sub>d</sub>) ratio</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.qpar.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.qpar.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.qpar.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
                   <div className="text-xs text-gray-400 mb-1">q<sub>⊥</sub> = (D<sub>M</sub>/r<sub>d</sub>) ratio</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.qper.toFixed(4)}</div>
-                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.qper.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template (not fitted): {shapefit.qper.toFixed(4)}</div>
                 </div>
               </div>
               <div className="mt-4 p-3 bg-gray-900 rounded-lg border border-gray-600">
@@ -802,7 +944,7 @@ export default function App() {
                       <div id="sweep-plot" className="relative">
                         <ResponsiveContainer width="100%" height={350}>
                           <LineChart data={sweepData.combinedData} margin={{ top: 10, right: 30, left: 20, bottom: 20 }}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+                            <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
                             <XAxis
                               dataKey="k"
                               type="number"
@@ -810,17 +952,17 @@ export default function App() {
                               domain={plotMode === 'kpk' ? [0.02, 0.3] : [0.005, 0.5]}
                               ticks={plotMode === 'kpk' ? [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3] : [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]}
                               tickFormatter={(v) => v.toString()}
-                              stroke="#6B7280"
-                              label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: '#9CA3AF', fontSize: 12 } }}
+                              stroke={palette.axis}
+                              label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: palette.label, fontSize: 12 } }}
                             />
                           <YAxis
                             scale={plotMode === 'kpk' ? 'linear' : 'log'}
                             domain={['auto', 'auto']}
-                            stroke="#6B7280"
+                            stroke={palette.axis}
                             tickFormatter={plotMode === 'kpk' ? (v) => v.toFixed(1) : (v) => v.toExponential(1)}
-                            label={{ value: `${plotLabel} (linear)`, angle: -90, position: 'insideLeft', offset: -5, style: { fill: '#9CA3AF', fontSize: 11 } }}
+                            label={{ value: `${plotLabel} (linear)`, angle: -90, position: 'insideLeft', offset: -5, style: { fill: palette.label, fontSize: 11 } }}
                           />                            <Tooltip
-                              contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 12 }}
+                              contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 12 }}
                               labelFormatter={(v) => `k = ${(v as number).toFixed(4)} h/Mpc`}
                               formatter={(value: number) => [plotMode === 'kpk' ? value.toFixed(2) : value.toExponential(3), '']}
                             />
@@ -850,7 +992,7 @@ export default function App() {
                       <div 
                         className="w-4 h-48 rounded"
                         style={{
-                          background: `linear-gradient(to bottom, ${viridisColor(1)}, ${viridisColor(0.75)}, ${viridisColor(0.5)}, ${viridisColor(0.25)}, ${viridisColor(0)})`
+                          background: `linear-gradient(to bottom, ${sweepColor(1, isDark)}, ${sweepColor(0.75, isDark)}, ${sweepColor(0.5, isDark)}, ${sweepColor(0.25, isDark)}, ${sweepColor(0, isDark)})`
                         }}
                       />
                       <div className="text-xs text-gray-300 mt-1">
@@ -865,7 +1007,7 @@ export default function App() {
                   </h4>
                   <ResponsiveContainer width="100%" height={200}>
                     <LineChart data={sweepRatioData.combinedData} margin={{ top: 10, right: 30, left: 20, bottom: 20 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+                      <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
                       <XAxis
                         dataKey="k"
                         type="number"
@@ -873,22 +1015,22 @@ export default function App() {
                         domain={plotMode === 'kpk' ? [0.02, 0.3] : [0.005, 0.5]}
                         ticks={plotMode === 'kpk' ? [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3] : [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]}
                         tickFormatter={(v) => v.toString()}
-                        stroke="#6B7280"
-                        label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: '#9CA3AF', fontSize: 12 } }}
+                        stroke={palette.axis}
+                        label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: palette.label, fontSize: 12 } }}
                       />
                       <YAxis
                         scale="linear"
                         domain={['auto', 'auto']}
-                        stroke="#6B7280"
+                        stroke={palette.axis}
                         tickFormatter={(v) => v.toFixed(2)}
-                        label={{ value: 'Ratio to fiducial', angle: -90, position: 'insideLeft', offset: -5, style: { fill: '#9CA3AF', fontSize: 11 } }}
+                        label={{ value: 'Ratio to fiducial', angle: -90, position: 'insideLeft', offset: -5, style: { fill: palette.label, fontSize: 11 } }}
                       />
                       <Tooltip
-                        contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 12 }}
+                        contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 12 }}
                         labelFormatter={(v) => `k = ${(v as number).toFixed(4)} h/Mpc`}
                         formatter={(value: number) => [value.toFixed(3), '']}
                       />
-                      <ReferenceLine y={1} stroke="#4B5563" strokeDasharray="3 3" strokeWidth={1} />
+                      <ReferenceLine y={1} stroke={palette.refLine} strokeDasharray="3 3" strokeWidth={1} />
                       {sweepRatioData.lines.map((line, idx) => (
                         <Line
                           key={idx}
@@ -905,7 +1047,7 @@ export default function App() {
                 
                 <div className="mt-3 flex justify-end">
                   <button
-                    onClick={() => downloadSVG('sweep-plot', `sweep-${sweepParam}-${plotMode}.svg`)}
+                    onClick={() => downloadSVG('sweep-plot', `sweep-${sweepParam}-${plotMode}.svg`, palette.cardBg)}
                     className="px-3 py-1.5 text-xs rounded-md bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors flex items-center gap-1"
                     title="Download as SVG"
                   >
@@ -927,7 +1069,7 @@ export default function App() {
                 Modification Ratio: P(k) / P_fid(k)
               </h3>
               <button
-                onClick={() => downloadSVG('ratio-plot', `ratio-${plotMode}.svg`)}
+                onClick={() => downloadSVG('ratio-plot', `ratio-${plotMode}.svg`, palette.cardBg)}
                 className="px-3 py-1.5 text-xs rounded-md bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors flex items-center gap-1"
                 title="Download as SVG"
               >
@@ -939,30 +1081,30 @@ export default function App() {
             </div>
             <ResponsiveContainer width="100%" height={250}>
               <LineChart data={ratioData} margin={{ top: 10, right: 30, left: 20, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+                <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
                 <XAxis
                   dataKey="k"
                   scale={plotMode === 'kpk' ? 'linear' : 'log'}
                   domain={plotMode === 'kpk' ? [0.02, 0.3] : [0.005, 0.5]}
                   ticks={plotMode === 'kpk' ? [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3] : [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5]}
                   tickFormatter={(v) => v.toString()}
-                  stroke="#6B7280"
-                  label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: '#9CA3AF', fontSize: 12 } }}
+                  stroke={palette.axis}
+                  label={{ value: 'k [h/Mpc]', position: 'bottom', offset: 0, style: { fill: palette.label, fontSize: 12 } }}
                 />
                 <YAxis
                   domain={[0.5, 1.5]}
-                  stroke="#6B7280"
+                  stroke={palette.axis}
                   tickFormatter={(v) => v.toFixed(2)}
-                  label={{ value: 'Ratio', angle: -90, position: 'insideLeft', offset: -5, style: { fill: '#9CA3AF', fontSize: 11 } }}
+                  label={{ value: 'Ratio', angle: -90, position: 'insideLeft', offset: -5, style: { fill: palette.label, fontSize: 11 } }}
                 />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 12 }}
+                  contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 12 }}
                   labelFormatter={(v) => `k = ${(v as number).toFixed(4)} h/Mpc`}
                   formatter={(value: number) => [value.toFixed(4), 'P/P_fid']}
                 />
-                <ReferenceLine y={1} stroke="#4B5563" strokeDasharray="3 3" strokeWidth={1.5} />
-                <ReferenceLine x={shapefit.kp} stroke="#fbbf24" strokeDasharray="5 5" strokeWidth={1} />
-                <Line type="monotone" dataKey="ratio" name="P(k)/P_fid(k)" stroke="#F87171" strokeWidth={2} dot={false} />
+                <ReferenceLine y={1} stroke={palette.refLine} strokeDasharray="3 3" strokeWidth={1.5} />
+                <ReferenceLine x={shapefit.kp} stroke={palette.kpLine} strokeDasharray="5 5" strokeWidth={1} />
+                <Line type="monotone" dataKey="ratio" name="P(k)/P_fid(k)" stroke={palette.red} strokeWidth={2} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -974,7 +1116,7 @@ export default function App() {
                 Effect Comparison: Cosmological vs ShapeFit Modifications
               </h3>
               <button
-                onClick={() => downloadSVG('comparison-plots', `comparison-${plotMode}.svg`)}
+                onClick={() => downloadSVG('comparison-plots', `comparison-${plotMode}.svg`, palette.cardBg)}
                 className="px-3 py-1.5 text-xs rounded-md bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors flex items-center gap-1"
                 title="Download as SVG"
               >
@@ -988,8 +1130,8 @@ export default function App() {
               Shows how the current parameter choices modify Δ²(k) relative to the Planck 2018 fiducial cosmology.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <CosmoEffectPlot cosmo={cosmo} plotMode={plotMode} />
-              <ShapeFitEffectPlot cosmo={cosmo} shapefit={shapefit} plotMode={plotMode} />
+              <CosmoEffectPlot cosmo={cosmo} plotMode={plotMode} palette={palette} />
+              <ShapeFitEffectPlot cosmo={cosmo} shapefit={shapefit} plotMode={plotMode} palette={palette} />
             </div>
           </div>
 
@@ -1028,7 +1170,7 @@ export default function App() {
 
 // ─── Cosmological Effect Plot ───────────────────────────────────────────────
 
-function CosmoEffectPlot({ cosmo, plotMode }: { cosmo: CosmoParams; plotMode: string }) {
+function CosmoEffectPlot({ cosmo, plotMode, palette }: { cosmo: CosmoParams; plotMode: string; palette: ThemePalette }) {
   const data = useMemo(() => {
     const defaultResult = computePowerSpectrum(DEFAULT_COSMO, DEFAULT_SHAPEFIT, 0.5);
     const currentResult = computePowerSpectrum(cosmo, DEFAULT_SHAPEFIT, 0.5);
@@ -1050,18 +1192,18 @@ function CosmoEffectPlot({ cosmo, plotMode }: { cosmo: CosmoParams; plotMode: st
       <h4 className="text-xs font-semibold text-blue-400 mb-2">Cosmological Parameter Effect on Δ²(k)</h4>
       <ResponsiveContainer width="100%" height={200}>
         <LineChart data={data} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+          <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
           <XAxis dataKey="k" scale={plotMode === 'kpk' ? 'linear' : 'log'} domain={[0.02, 0.5]} 
             ticks={plotMode === 'kpk' ? [0.05, 0.1, 0.2, 0.3, 0.4, 0.5] : [0.02, 0.05, 0.1, 0.2, 0.5]}
-            tickFormatter={(v) => v.toString()} stroke="#6B7280" fontSize={10} />
-          <YAxis domain={['auto', 'auto']} tickFormatter={(v) => v.toFixed(2)} stroke="#6B7280" fontSize={10} />
+            tickFormatter={(v) => v.toString()} stroke={palette.axis} fontSize={10} />
+          <YAxis domain={['auto', 'auto']} tickFormatter={(v) => v.toFixed(2)} stroke={palette.axis} fontSize={10} />
           <Tooltip
-            contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 11 }}
+            contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 11 }}
             labelFormatter={(v) => `k = ${(v as number).toFixed(4)}`}
             formatter={(value: number) => [value.toFixed(4), 'Δ² ratio']}
           />
-          <ReferenceLine y={1} stroke="#4B5563" strokeDasharray="3 3" />
-          <Line type="monotone" dataKey="ratio" stroke="#60A5FA" strokeWidth={2} dot={false} />
+          <ReferenceLine y={1} stroke={palette.refLine} strokeDasharray="3 3" />
+          <Line type="monotone" dataKey="ratio" stroke={palette.blue} strokeWidth={2} dot={false} />
         </LineChart>
       </ResponsiveContainer>
       <p className="text-xs text-gray-500 mt-1">Ratio vs Planck 2018 fiducial (Ω_cdm=0.261, Ω_b=0.049, Ω_m=0.31, h=0.677, n_s=0.967)</p>
@@ -1071,7 +1213,7 @@ function CosmoEffectPlot({ cosmo, plotMode }: { cosmo: CosmoParams; plotMode: st
 
 // ─── ShapeFit Effect Plot ───────────────────────────────────────────────────
 
-function ShapeFitEffectPlot({ cosmo, shapefit, plotMode }: { cosmo: CosmoParams; shapefit: ShapeFitParams; plotMode: string }) {
+function ShapeFitEffectPlot({ cosmo, shapefit, plotMode, palette }: { cosmo: CosmoParams; shapefit: ShapeFitParams; plotMode: string; palette: ThemePalette }) {
   const data = useMemo(() => {
     const defaultResult = computePowerSpectrum(cosmo, DEFAULT_SHAPEFIT, 0.5);
     const currentResult = computePowerSpectrum(cosmo, shapefit, 0.5);
@@ -1093,19 +1235,19 @@ function ShapeFitEffectPlot({ cosmo, shapefit, plotMode }: { cosmo: CosmoParams;
       <h4 className="text-xs font-semibold text-red-400 mb-2">ShapeFit Parameter Effect on Δ²(k)</h4>
       <ResponsiveContainer width="100%" height={200}>
         <LineChart data={data} margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+          <CartesianGrid strokeDasharray="3 3" stroke={palette.grid} />
           <XAxis dataKey="k" scale={plotMode === 'kpk' ? 'linear' : 'log'} domain={[0.02, 0.5]}
             ticks={plotMode === 'kpk' ? [0.05, 0.1, 0.2, 0.3, 0.4, 0.5] : [0.02, 0.05, 0.1, 0.2, 0.5]}
-            tickFormatter={(v) => v.toString()} stroke="#6B7280" fontSize={10} />
-          <YAxis domain={['auto', 'auto']} tickFormatter={(v) => v.toFixed(2)} stroke="#6B7280" fontSize={10} />
+            tickFormatter={(v) => v.toString()} stroke={palette.axis} fontSize={10} />
+          <YAxis domain={['auto', 'auto']} tickFormatter={(v) => v.toFixed(2)} stroke={palette.axis} fontSize={10} />
           <Tooltip
-            contentStyle={{ backgroundColor: '#111827', border: '1px solid #374151', borderRadius: '8px', fontSize: 11 }}
+            contentStyle={{ backgroundColor: palette.tooltipBg, border: `1px solid ${palette.tooltipBorder}`, color: palette.tooltipText, borderRadius: '8px', fontSize: 11 }}
             labelFormatter={(v) => `k = ${(v as number).toFixed(4)}`}
             formatter={(value: number) => [value.toFixed(4), 'Δ² ratio']}
           />
-          <ReferenceLine y={1} stroke="#4B5563" strokeDasharray="3 3" />
-          <ReferenceLine x={shapefit.kp} stroke="#fbbf24" strokeDasharray="5 5" strokeWidth={1} />
-          <Line type="monotone" dataKey="ratio" stroke="#F87171" strokeWidth={2} dot={false} />
+          <ReferenceLine y={1} stroke={palette.refLine} strokeDasharray="3 3" />
+          <ReferenceLine x={shapefit.kp} stroke={palette.kpLine} strokeDasharray="5 5" strokeWidth={1} />
+          <Line type="monotone" dataKey="ratio" stroke={palette.red} strokeWidth={2} dot={false} />
         </LineChart>
       </ResponsiveContainer>
       <p className="text-xs text-gray-500 mt-1">Ratio vs fiducial ShapeFit (all params at default/null)</p>

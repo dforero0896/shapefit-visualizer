@@ -1,5 +1,88 @@
 @import "tailwindcss";
 
+/* Theme-aware colors (dark is the default; light follows prefers-color-scheme) */
+html {
+  color-scheme: dark;
+  --slider-track: #232b38;
+  --slider-thumb-border: #0b0f14;
+  --scrollbar-track: #0b0f14;
+  --scrollbar-thumb: #2a3342;
+  --scrollbar-thumb-hover: #3b4759;
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* Near-black surfaces with slightly lighter cards and borders. */
+  --color-gray-50: #f9fafb;
+  --color-gray-100: #f3f4f6;
+  --color-gray-200: #e5e7eb;
+  --color-gray-300: #d1d5db;
+  --color-gray-400: #9ca3af;
+  --color-gray-500: #6b7280;
+  --color-gray-600: #2c3848;
+  --color-gray-700: #1e2632;
+  --color-gray-800: #0d1117;
+  --color-gray-900: #05070b;
+  --color-gray-950: #030406;
+}
+
+/* Opacity variants are compiled to fixed colors, so override them per theme. */
+html.dark .bg-gray-800\/80 { background-color: rgba(13, 17, 23, 0.9); }
+html.dark .bg-gray-800\/50 { background-color: rgba(13, 17, 23, 0.65); }
+html.dark .bg-gray-700\/50 { background-color: rgba(30, 38, 50, 0.75); }
+html.dark .hover\:bg-gray-700\/30:hover { background-color: rgba(30, 38, 50, 0.6); }
+
+html.light {
+  color-scheme: light;
+  --slider-track: #cbd5e1;
+  --slider-thumb-border: #ffffff;
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: #94a3b8;
+
+  /* Remap the gray scale used by the UI utilities for a light surface. */
+  --color-gray-50: #f8fafc;
+  --color-gray-100: #0f172a;
+  --color-gray-200: #1e293b;
+  --color-gray-300: #1e293b;
+  --color-gray-400: #475569;
+  --color-gray-500: #64748b;
+  --color-gray-600: #cbd5e1;
+  --color-gray-700: #e2e8f0;
+  --color-gray-800: #ffffff;
+  --color-gray-900: #f8fafc;
+  --color-gray-950: #f1f5f9;
+
+  /* Accent text and note backgrounds tuned for contrast on white. */
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #2563eb;
+  --color-purple-300: #6b21a8;
+  --color-orange-300: #c2410c;
+  --color-green-300: #166534;
+  --color-red-400: #dc2626;
+  --color-emerald-400: #059669;
+}
+
+/* Opacity variants are compiled to fixed colors, so override them per theme. */
+html.light .bg-gray-800\/80 { background-color: rgba(255, 255, 255, 0.88); }
+html.light .bg-gray-800\/50 { background-color: rgba(255, 255, 255, 0.72); }
+html.light .bg-gray-700\/50 { background-color: rgba(226, 232, 240, 0.7); }
+html.light .hover\:bg-gray-700\/30:hover { background-color: rgba(226, 232, 240, 0.55); }
+
+html.light .bg-blue-900\/20 { background-color: #eff6ff; }
+html.light .bg-blue-900\/10 { background-color: #f8fafc; }
+html.light .border-blue-800\/50 { border-color: #93c5fd; }
+html.light .border-blue-800\/30 { border-color: #bfdbfe; }
+html.light .bg-purple-900\/20 { background-color: #faf5ff; }
+html.light .border-purple-800\/30 { border-color: #d8b4fe; }
+html.light .bg-orange-900\/20 { background-color: #fff7ed; }
+html.light .border-orange-800\/30 { border-color: #fdba74; }
+html.light .bg-green-900\/20 { background-color: #f0fdf4; }
+html.light .border-green-800\/30 { border-color: #86efac; }
+html.light .bg-red-900\/10 { background-color: #fef2f2; }
+html.light .border-red-800\/30 { border-color: #fecaca; }
+
 /* Custom range slider styling */
 input[type="range"] {
   -webkit-appearance: none;
@@ -17,7 +100,7 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: 50%;
   background: #3b82f6;
   cursor: pointer;
-  border: 2px solid #1e3a5f;
+  border: 2px solid var(--slider-thumb-border);
   box-shadow: 0 0 4px rgba(59, 130, 246, 0.5);
   transition: transform 0.1s, box-shadow 0.1s;
 }
@@ -38,7 +121,7 @@ input[type="range"]::-moz-range-thumb {
   border-radius: 50%;
   background: #3b82f6;
   cursor: pointer;
-  border: 2px solid #1e3a5f;
+  border: 2px solid var(--slider-thumb-border);
   box-shadow: 0 0 4px rgba(59, 130, 246, 0.5);
 }
 
@@ -49,17 +132,17 @@ input[type="range"]::-moz-range-thumb {
 }
 
 ::-webkit-scrollbar-track {
-  background: #1f2937;
+  background: var(--scrollbar-track);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #4b5563;
+  background: var(--scrollbar-thumb);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #6b7280;
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* Recharts tooltip fix */
