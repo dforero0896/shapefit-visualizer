@@ -5,6 +5,7 @@ import {
 } from 'recharts';
 import {
   computePowerSpectrum,
+  extractShapeFitParams,
   DEFAULT_COSMO,
   DEFAULT_SHAPEFIT,
   type CosmoParams,
@@ -132,6 +133,8 @@ export default function App() {
   const [showSweep, setShowSweep] = useState(false);
   const [sweepParam, setSweepParam] = useState('omega_m');
   const [sweepType, setSweepType] = useState<'cosmo' | 'shapefit'>('cosmo');
+  const [showTangent, setShowTangent] = useState(false);
+  const [modeTab, setModeTab] = useState<'template' | 'extraction'>('template');
 
   const result = useMemo(() => {
     return computePowerSpectrum(cosmo, shapefit, redshift);
@@ -148,7 +151,8 @@ export default function App() {
   // Prepare chart data — focus on k = 0.02 to 0.5
   const chartData = useMemo(() => {
     const { k, pk_fid, pknow_fid, pk, pknow, pk_nl_fid, pk_nl, 
-            kPk_fid, kPk, kPk_nl_fid, kPk_nl, kPk3_fid, kPk3, kPk3_nl_fid, kPk3_nl } = result;
+            kPk_fid, kPk, kPk_nl_fid, kPk_nl, kPk3_fid, kPk3, kPk3_nl_fid, kPk3_nl,
+            tangent, tangent_nl } = result;
     
     return k.map((ki, i) => {
       let y_fid: number, y_mod: number;
@@ -177,6 +181,17 @@ export default function App() {
         }
       }
       
+      // Compute tangent in the appropriate plot mode
+      let tangentY: number;
+      const tangentBase = useNonlinear ? tangent_nl[i] : tangent[i];
+      if (plotMode === 'pk') {
+        tangentY = tangentBase;
+      } else if (plotMode === 'kpk') {
+        tangentY = ki * tangentBase;
+      } else {
+        tangentY = ki * ki * ki * tangentBase / (2 * Math.PI * Math.PI);
+      }
+      
       return {
         k: ki,
         logk: Math.log10(ki),
@@ -188,6 +203,7 @@ export default function App() {
         noWiggleMod: plotMode === 'pk' ? pknow[i] : 
                      plotMode === 'kpk' ? ki * pknow[i] : 
                      ki * ki * ki * pknow[i] / (2 * Math.PI * Math.PI),
+        tangent: tangentY,
         ratio: y_mod / y_fid,
       };
     });
@@ -291,6 +307,14 @@ export default function App() {
     
     return { lines: sweepData.lines, combinedData: ratioData };
   }, [showSweep, sweepData]);
+
+  // Extract ShapeFit parameters from cosmological power spectrum
+  const extractedParams = useMemo(() => {
+    if (modeTab !== 'extraction') return null;
+    
+    const { k, pk, pk_fid } = result;
+    return extractShapeFitParams(k, pk, k, pk_fid, shapefit.kp);
+  }, [result, modeTab, shapefit.kp]);
 
   const plotLabel = (useNonlinear ? 'Nonlinear ' : 'Linear ') + 
                     (plotMode === 'pk' ? 'P(k) [(Mpc/h)³]' :
@@ -459,6 +483,33 @@ export default function App() {
 
         {/* Right Panel: Plots */}
         <main className="flex-1 p-4 overflow-y-auto">
+          {/* Mode tab selector */}
+          <div className="flex items-center gap-2 mb-4">
+            <span className="text-sm text-gray-400">Mode:</span>
+            <div className="flex gap-1">
+              <button
+                onClick={() => setModeTab('template')}
+                className={`px-3 py-1.5 text-sm rounded-md transition-all ${
+                  modeTab === 'template'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
+                    : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                }`}
+              >
+                Template Mode
+              </button>
+              <button
+                onClick={() => setModeTab('extraction')}
+                className={`px-3 py-1.5 text-sm rounded-md transition-all ${
+                  modeTab === 'extraction'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
+                    : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                }`}
+              >
+                Extraction Mode
+              </button>
+            </div>
+          </div>
+
           {/* Plot mode selector */}
           <div className="flex flex-wrap items-center gap-3 mb-4">
             <span className="text-sm text-gray-400">Plot quantity:</span>
@@ -505,6 +556,19 @@ export default function App() {
                   Nonlinear (SYREN-HALOFIT)
                 </button>
               </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm text-gray-400">Visualization:</span>
+              <button
+                onClick={() => setShowTangent(!showTangent)}
+                className={`px-3 py-1.5 text-sm rounded-md transition-all ${
+                  showTangent
+                    ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/20'
+                    : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+                }`}
+              >
+                {showTangent ? 'Hide Tangent' : 'Show Tangent'}
+              </button>
             </div>
           </div>
 
@@ -558,9 +622,64 @@ export default function App() {
                 <Line type="monotone" dataKey="modified" name="P(k) [modified]" stroke="#F87171" strokeWidth={2.5} dot={false} />
                 <Line type="monotone" dataKey="noWiggleFid" name="P_now,fid(k)" stroke="#60A5FA" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
                 <Line type="monotone" dataKey="noWiggleMod" name="P_now(k) [modified]" stroke="#F87171" strokeWidth={1.5} strokeDasharray="6 3" dot={false} />
+                {showTangent && (
+                  <Line type="monotone" dataKey="tangent" name={`Tangent (δm=${shapefit.dm.toFixed(3)})`} stroke="#A855F7" strokeWidth={2} strokeDasharray="8 4" dot={false} />
+                )}
               </LineChart>
             </ResponsiveContainer>
           </div>
+
+          {/* ShapeFit Extraction Panel */}
+          {modeTab === 'extraction' && extractedParams && (
+            <div className="bg-gray-800 rounded-xl border border-gray-700 p-4 mb-4 shadow-xl">
+              <h3 className="text-sm font-semibold text-gray-300 mb-3 flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                Extracted ShapeFit Parameters
+              </h3>
+              <p className="text-xs text-gray-400 mb-4">
+                These parameters are extracted from the cosmological power spectrum by comparing it to the fiducial spectrum.
+                Modify the cosmological parameters in the left panel to see how the extracted ShapeFit parameters change.
+              </p>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δm (log-slope at k_p)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.dm.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dm.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δn (spectral index shift)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.dn.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dn.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δA (amplitude at k_p)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.dA.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dA.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δc (curvature at k_p)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.dc.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dc.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δε (equality scale shift)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.deps.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.deps.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δγ (wiggle depth)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.dgam.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dgam.toFixed(4)}</div>
+                </div>
+              </div>
+              <div className="mt-4 p-3 bg-gray-900 rounded-lg border border-gray-600">
+                <p className="text-xs text-gray-400">
+                  <span className="text-emerald-400 font-semibold">Note:</span> The extracted parameters show how the cosmological power spectrum 
+                  deviates from the fiducial template. Positive δm means the spectrum is steeper at k_p, while negative δm means it's shallower.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Parameter Sweep Panel */}
           <div className="bg-gray-800 rounded-xl border border-gray-700 p-4 mb-4 shadow-xl">

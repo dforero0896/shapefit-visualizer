@@ -473,6 +473,8 @@ export interface PowerSpectrumResult {
   kPk3: number[];
   kPk3_nl_fid: number[];
   kPk3_nl: number[];
+  tangent: number[];
+  tangent_nl: number[];
   f: number;
   sigma8_z: number;
 }
@@ -485,6 +487,89 @@ export function generateKGrid(kmin = 0.005, kmax = 0.5, n = 400): number[] {
     k.push(Math.pow(10, lmin + i * (lmax - lmin) / (n - 1)));
   }
   return k;
+}
+
+/**
+ * Extract ShapeFit parameters from a cosmological power spectrum
+ * This implements the "inverse" of the ShapeFit template
+ */
+export function extractShapeFitParams(
+  k: number[],
+  pk: number[],
+  k_fid: number[],
+  pk_fid: number[],
+  kp: number = 0.03
+): {
+  dm: number;      // Log-slope at pivot
+  dn: number;      // Spectral index shift
+  dA: number;      // Amplitude at pivot
+  dc: number;      // Curvature at pivot
+  deps: number;    // Equality scale shift
+  dgam: number;    // Wiggle depth
+} {
+  // Helper: interpolate P(k) at a given k
+  const getPk = (k_arr: number[], pk_arr: number[], k_target: number): number => {
+    return interpLog(k_arr, pk_arr, k_target);
+  };
+  
+  // Extract no-wiggle spectrum (smooth component)
+  // For now, we'll use a simple smoothing approach
+  // In practice, this would use a more sophisticated method
+  
+  // 1. Extract δm: log-slope at pivot k_p
+  const eps = 0.01; // Small k interval for numerical derivative
+  const pk_at_kp = getPk(k, pk, kp);
+  const pk_at_kp_plus = getPk(k, pk, kp * (1 + eps));
+  const pk_at_kp_minus = getPk(k, pk, kp * (1 - eps));
+  
+  const dm = (Math.log(pk_at_kp_plus) - Math.log(pk_at_kp_minus)) / (2 * eps);
+  
+  // 2. Extract δA: amplitude ratio at pivot
+  const pk_fid_at_kp = getPk(k_fid, pk_fid, kp);
+  const dA = pk_at_kp / pk_fid_at_kp;
+  
+  // 3. Extract δn: spectral index shift (overall slope away from pivot)
+  // Fit slope in a range away from pivot (e.g., 0.01-0.1 h/Mpc)
+  const k_low = 0.01;
+  const k_high = 0.1;
+  const pk_low = getPk(k, pk, k_low);
+  const pk_high = getPk(k, pk, k_high);
+  const pk_fid_low = getPk(k_fid, pk_fid, k_low);
+  const pk_fid_high = getPk(k_fid, pk_fid, k_high);
+  
+  const slope = (Math.log(pk_high) - Math.log(pk_low)) / (Math.log(k_high) - Math.log(k_low));
+  const slope_fid = (Math.log(pk_fid_high) - Math.log(pk_fid_low)) / (Math.log(k_high) - Math.log(k_low));
+  const dn = slope - slope_fid;
+  
+  // 4. Extract δc: curvature at pivot (second derivative)
+  const dc = (Math.log(pk_at_kp_plus) - 2 * Math.log(pk_at_kp) + Math.log(pk_at_kp_minus)) / (eps * eps);
+  
+  // 5. Extract δε: equality scale shift
+  // Find turnover (maximum of k^3 P(k)) for both spectra
+  const findTurnover = (k_arr: number[], pk_arr: number[]): number => {
+    let maxVal = -Infinity;
+    let k_turn = k_arr[0];
+    for (let i = 0; i < k_arr.length; i++) {
+      const val = k_arr[i] * k_arr[i] * k_arr[i] * pk_arr[i];
+      if (val > maxVal) {
+        maxVal = val;
+        k_turn = k_arr[i];
+      }
+    }
+    return k_turn;
+  };
+  
+  const k_turn = findTurnover(k, pk);
+  const k_turn_fid = findTurnover(k_fid, pk_fid);
+  const deps = Math.log(k_turn / k_turn_fid);
+  
+  // 6. Extract δγ: wiggle depth
+  // Compare oscillation amplitude in P(k)/P_now(k)
+  // For simplicity, we'll set this to 0 (no wiggle modification)
+  // A full implementation would require extracting the no-wiggle component
+  const dgam = 0.0;
+  
+  return { dm, dn, dA, dc, deps, dgam };
 }
 
 export function computePowerSpectrum(
@@ -547,6 +632,26 @@ export function computePowerSpectrum(
   // sigma8 at z
   const sigma8_z = cosmo.sigma8 * Dz;
   
+  // Compute tangent line at pivot k_p for visualization
+  // Tangent in log-log space: ln P_tangent(k) = ln P_now(k_p) + δm * (ln k - ln k_p)
+  const kp = shapefit.kp;
+  const dm = shapefit.dm;
+  
+  // Get P_now at pivot for linear spectrum
+  const pknow_at_kp = interpLog(k_display, pknow, kp);
+  const tangent = k_display.map(ki => {
+    // Tangent line in log-log space
+    const lnP_tangent = Math.log(pknow_at_kp) + dm * (Math.log(ki) - Math.log(kp));
+    return Math.exp(lnP_tangent);
+  });
+  
+  // Get P_now at pivot for nonlinear spectrum
+  const pknow_nl_at_kp = interpLog(k_display, pk_nl, kp);
+  const tangent_nl = k_display.map(ki => {
+    const lnP_tangent = Math.log(pknow_nl_at_kp) + dm * (Math.log(ki) - Math.log(kp));
+    return Math.exp(lnP_tangent);
+  });
+  
   return {
     k: k_display,
     pk_fid,
@@ -563,6 +668,8 @@ export function computePowerSpectrum(
     kPk3: k_display.map((ki, i) => ki * ki * ki * pk[i] / (2 * Math.PI * Math.PI)),
     kPk3_nl_fid: k_display.map((ki, i) => ki * ki * ki * pk_nl_fid[i] / (2 * Math.PI * Math.PI)),
     kPk3_nl: k_display.map((ki, i) => ki * ki * ki * pk_nl[i] / (2 * Math.PI * Math.PI)),
+    tangent,
+    tangent_nl,
     f,
     sigma8_z,
   };
