@@ -13,7 +13,7 @@ const T_CMB = 2.7255; // CMB temperature [K]
 const THETA_27 = T_CMB / 2.7;
 
 export interface CosmoParams {
-  omega_m: number;   // Total matter density Ω_m
+  omega_cdm: number; // Cold dark matter density Ω_cdm
   omega_b: number;   // Baryon density Ω_b
   h: number;         // Hubble parameter h = H₀/100
   n_s: number;       // Scalar spectral index
@@ -35,12 +35,17 @@ export interface ShapeFitParams {
 }
 
 export const DEFAULT_COSMO: CosmoParams = {
-  omega_m: 0.3106,
+  omega_cdm: 0.26138, // total Ω_m = Ω_cdm + Ω_b = 0.3106
   omega_b: 0.04922,
   h: 0.6766,
   n_s: 0.9665,
   sigma8: 0.8102,
 };
+
+/** Total matter density Ω_m = Ω_cdm + Ω_b. */
+export function totalMatterOmega(cosmo: CosmoParams): number {
+  return cosmo.omega_cdm + cosmo.omega_b;
+}
 
 export const DEFAULT_SHAPEFIT: ShapeFitParams = {
   dm: 0.0,
@@ -59,19 +64,33 @@ export const DEFAULT_SHAPEFIT: ShapeFitParams = {
 // ─── Eisenstein & Hu (1998) Zero-Baryon Transfer Function ────────────────────
 
 /**
+ * EH98 analytic sound horizon at the drag epoch [Mpc]:
+ * s = 44.5 ln(9.83 / (Ω_m h²)) / sqrt(1 + 10 (Ω_b h²)^0.75), with Ω_m = Ω_cdm + Ω_b.
+ * Used as the r_d approximation (same expression as inside the EH transfer function).
+ */
+export function soundHorizonRD(cosmo: CosmoParams): number {
+  const { omega_cdm, omega_b, h } = cosmo;
+  const omega_m = omega_cdm + omega_b;
+  const om0h2 = omega_m * h * h;
+  const ombh2 = omega_b * h * h;
+  return 44.5 * Math.log(9.83 / om0h2) / Math.sqrt(1.0 + 10.0 * Math.pow(ombh2, 0.75));
+}
+
+/**
  * Compute the EH98 zero-baryon (no-wiggle) transfer function.
  * This is the smooth component without BAO wiggles.
  * 
  * k is in h/Mpc.
  */
 function transferEH98NoWiggle(k: number[], cosmo: CosmoParams): number[] {
-  const { omega_m, omega_b, h } = cosmo;
+  const omega_m = totalMatterOmega(cosmo);
+  const { omega_b, h } = cosmo;
   const om0h2 = omega_m * h * h;
   const ombh2 = omega_b * h * h;
   const ombom0 = omega_b / omega_m;
   
   // Sound horizon scale [Mpc]
-  const s = 44.5 * Math.log(9.83 / om0h2) / Math.sqrt(1.0 + 10.0 * Math.pow(ombh2, 0.75));
+  const s = soundHorizonRD(cosmo);
   
   // Alpha parameter for effective shape
   const alphaGamma = 1.0 - 0.328 * Math.log(431.0 * om0h2) * ombom0 +
@@ -103,7 +122,8 @@ function transferEH98NoWiggle(k: number[], cosmo: CosmoParams): number[] {
  * P_lin(k) = P_EH_noWiggle(k) * exp(logF(k))
  */
 function syrenLogF(k: number[], cosmo: CosmoParams): number[] {
-  const { omega_m, omega_b, h } = cosmo;
+  const omega_m = totalMatterOmega(cosmo);
+  const { omega_b, h } = cosmo;
   const Om = omega_m;
   const Ob = omega_b;
   
@@ -237,7 +257,7 @@ function growthRateF(z: number, omega_m: number): number {
  * P_now(k) -> dA * P_now(k*e^{-deps}) * tilt(k)
  * P(k) = P_now(k) * [W(k)]^(1 + dgam)
  * 
- * where tilt(k) = exp[dm/a * tanh(a*ln(k/kp)) + dn*ln(k/kp) + dc/(2a^2) * tanh^2(a*ln(k/kp))]
+ * where tilt(k) = exp[dm/a * tanh(a*ln(k/kp)) + dn*ln(k/kp) + (dc/2) * ln^2(k/kp)]
  * and W(k) = P_fid(k) / P_now_fid(k)
  */
 function applyShapeFit(
@@ -262,7 +282,7 @@ function applyShapeFit(
     const tilt = Math.exp(
       (dm / a) * tanhVal +
       dn * logRatio +
-      (dc / (2 * a * a)) * tanhVal * tanhVal
+      0.5 * dc * logRatio * logRatio
     );
     
     const k_shifted = k_ap * Math.exp(-deps);
@@ -340,15 +360,16 @@ function interpLog(x: number[], y: number[], x_target: number): number {
  */
 function computeNonlinearPk(k: number[], cosmo: CosmoParams, z: number): number[] {
   const a = 1 / (1 + z);
+  const omega_m = totalMatterOmega(cosmo);
   
   // Compute halofit parameters
-  const ksigma = ksigma_emulated(cosmo.sigma8, cosmo.omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
-  const neff = neff_emulated(cosmo.sigma8, cosmo.omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
-  const C = C_emulated(cosmo.sigma8, cosmo.omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
+  const ksigma = ksigma_emulated(cosmo.sigma8, omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
+  const neff = neff_emulated(cosmo.sigma8, omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
+  const C = C_emulated(cosmo.sigma8, omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a);
   
   // Get linear P(k) at redshift z
   const pk_lin_z0 = computeLinearPk(k, cosmo);
-  const Dz = growthD(z, cosmo.omega_m);
+  const Dz = growthD(z, omega_m);
   const pk_lin_z = pk_lin_z0.map(p => p * Dz * Dz);
   
   // Bartlett et al. 2024 halofit parameters
@@ -366,7 +387,7 @@ function computeNonlinearPk(k: number[], cosmo: CosmoParams, z: number): number[
   const gamma = pars[14] + pars[15] * neff + pars[16] * C;
   const nu = Math.pow(10, pars[17] + pars[18] * neff);
   
-  const Omz = cosmo.omega_m / (a**3) / (cosmo.omega_m / (a**3) + 1 - cosmo.omega_m);
+  const Omz = omega_m / (a**3) / (omega_m / (a**3) + 1 - omega_m);
   const f1 = Math.pow(Omz, pars[19]);
   const f2 = Math.pow(Omz, pars[20]);
   const f3 = Math.pow(Omz, pars[21]);
@@ -392,7 +413,7 @@ function computeNonlinearPk(k: number[], cosmo: CosmoParams, z: number): number[
     let p_nl = ph + pq;
     
     // Apply SYREN correction (1 + A)
-    const A = A_emulated(ki, cosmo.sigma8, cosmo.omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a, ksigma, neff, C);
+    const A = A_emulated(ki, cosmo.sigma8, omega_m, cosmo.omega_b, cosmo.h, cosmo.n_s, a, ksigma, neff, C);
     p_nl *= (1 + A);
     
     return p_nl;
@@ -473,6 +494,8 @@ export interface PowerSpectrumResult {
   kPk3: number[];
   kPk3_nl_fid: number[];
   kPk3_nl: number[];
+  tangent: number[];
+  tangent_nl: number[];
   f: number;
   sigma8_z: number;
 }
@@ -485,6 +508,277 @@ export function generateKGrid(kmin = 0.005, kmax = 0.5, n = 400): number[] {
     k.push(Math.pow(10, lmin + i * (lmax - lmin) / (n - 1)));
   }
   return k;
+}
+
+// ─── ShapeFit Parameter Extraction ──────────────────────────────────────────
+
+function geomspace(kmin: number, kmax: number, n: number): number[] {
+  const lmin = Math.log(kmin);
+  const lmax = Math.log(kmax);
+  return Array.from({ length: n }, (_, i) => Math.exp(lmin + (lmax - lmin) * i / (n - 1)));
+}
+
+/** Linearly interpolate y(x) on an ascending x grid, clamping outside the range. */
+function interpLinearSorted(x: number[], y: number[], xq: number): number {
+  if (xq <= x[0]) return y[0];
+  if (xq >= x[x.length - 1]) return y[y.length - 1];
+  let lo = 0, hi = x.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (x[mid] <= xq) lo = mid;
+    else hi = mid;
+  }
+  const t = (xq - x[lo]) / (x[hi] - x[lo]);
+  return y[lo] + t * (y[hi] - y[lo]);
+}
+
+/** Solve a small dense linear system A x = b by Gauss-Jordan with partial pivoting. */
+function solveLinearSystem(A: number[][], b: number[]): number[] | null {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row++) {
+      if (Math.abs(M[row][col]) > Math.abs(M[pivot][col])) pivot = row;
+    }
+    if (Math.abs(M[pivot][col]) < 1e-14) return null;
+    [M[col], M[pivot]] = [M[pivot], M[col]];
+    for (let row = 0; row < n; row++) {
+      if (row === col) continue;
+      const factor = M[row][col] / M[col][col];
+      for (let j = col; j <= n; j++) M[row][j] -= factor * M[col][j];
+    }
+  }
+  return M.map((row, i) => row[n] / row[i]);
+}
+
+/**
+ * Least-squares cubic polynomial in ln k, evaluated and subtracted from y.
+ * Mirrors desilike's np.polyfit(ln k, ln W, 3) detrending in the wiggle estimator.
+ */
+function detrendCubic(logk: number[], y: number[]): number[] {
+  const n = logk.length;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += logk[i];
+  mean /= n;
+  const t = logk.map(v => v - mean);
+
+  const S = new Array<number>(7).fill(0);
+  const R = new Array<number>(4).fill(0);
+  for (let i = 0; i < n; i++) {
+    let pw = 1;
+    for (let d = 0; d <= 6; d++) {
+      S[d] += pw;
+      if (d <= 3) R[d] += pw * y[i];
+      pw *= t[i];
+    }
+  }
+  const M = Array.from({ length: 4 }, (_, r) =>
+    Array.from({ length: 4 }, (_, c) => S[r + c])
+  );
+  const c = solveLinearSystem(M, R);
+  if (!c) return y.slice();
+  return y.map((yi, i) => {
+    const ti = t[i];
+    return yi - (c[0] + ti * (c[1] + ti * (c[2] + ti * c[3])));
+  });
+}
+
+function logSlopeAt(
+  kArr: number[],
+  pArr: number[],
+  kEval: number,
+  nRemoval: number
+): number {
+  const logK = kArr.map(Math.log);
+  // Removing the primordial P(k)*k tilt (n_varied) subtracts n_s (plus a
+  // constant 1 from k) from the slope; the constant cancels in differences.
+  const logP = pArr.map((v, i) => Math.log(Math.max(v, 1e-300)) - nRemoval * logK[i]);
+  const lnkp = Math.log(kEval);
+  const dk = 1e-2;
+  const kMinus = lnkp + Math.log1p(-dk);
+  const kPlus = lnkp + Math.log1p(dk);
+  const yMinus = interpLinearSorted(logK, logP, kMinus);
+  const yPlus = interpLinearSorted(logK, logP, kPlus);
+  return (yPlus - yMinus) / (kPlus - kMinus);
+}
+
+function logCurvatureAt(
+  kArr: number[],
+  pArr: number[],
+  kEval: number,
+  nRemoval: number
+): number {
+  const logK = kArr.map(Math.log);
+  const logP = pArr.map((v, i) => Math.log(Math.max(v, 1e-300)) - nRemoval * logK[i]);
+  const lnkp = Math.log(kEval);
+  const dlogk = 5e-2;
+  const yMinus = interpLinearSorted(logK, logP, lnkp - dlogk);
+  const y0 = interpLinearSorted(logK, logP, lnkp);
+  const yPlus = interpLinearSorted(logK, logP, lnkp + dlogk);
+  return (yMinus + yPlus - 2 * y0) / (dlogk * dlogk);
+}
+
+/**
+ * ln k of the turnover (zero of the log-slope) of the tilt-free no-wiggle
+ * spectrum, i.e. of P_now(k) (k/k_p)^{-(n_s-1)}. Mirrors ShapeFitTheory._log_k_turnover.
+ */
+function logTurnoverScale(kArr: number[], pArr: number[], n_s: number): number {
+  const kGrid = geomspace(0.004, 0.06, 48);
+  const logK = kGrid.map(Math.log);
+  const logP = kGrid.map(kt => Math.log(Math.max(interpLog(kArr, pArr, kt), 1e-300)));
+
+  const slope: number[] = [];
+  const centers: number[] = [];
+  for (let i = 1; i < kGrid.length - 1; i++) {
+    slope.push((logP[i + 1] - logP[i - 1]) / (logK[i + 1] - logK[i - 1]) - (n_s - 1));
+    centers.push(logK[i]);
+  }
+  // The log-slope decreases with k; reverse to ascending x for interpolation.
+  const xs = slope.slice().reverse();
+  const ys = centers.slice().reverse();
+  return interpLinearSorted(xs, ys, 0);
+}
+
+const C_LIGHT_KM_S = 299792.458;
+
+function efuncLCDM(z: number, omega_m: number): number {
+  const omega_l = 1 - omega_m;
+  return Math.sqrt(omega_m * Math.pow(1 + z, 3) + omega_l);
+}
+
+/** Flat-LCDM comoving transverse distance D_M(z) [Mpc]. */
+function comovingDistanceMpc(z: number, omega_m: number): number {
+  if (z <= 0) return 0;
+  const n = 128; // even
+  const dz = z / n;
+  let sum = 0;
+  for (let i = 0; i <= n; i++) {
+    const zi = i * dz;
+    const w = i === 0 || i === n ? 1 : (i % 2 === 1 ? 4 : 2);
+    sum += w / efuncLCDM(zi, omega_m);
+  }
+  const integral = sum * dz / 3;
+  return (C_LIGHT_KM_S / 100) * integral; // c/H0 with H0 = 100 km/s/Mpc [Mpc]
+}
+
+/**
+ * Extract ShapeFit parameters from the unmodified linear spectra of a cosmology
+ * relative to a fixed fiducial cosmology, following desilike's ShapeFitTheory.
+ *
+ * Uses the EH98 analytic r_d approximation, flat-LCDM background distances for
+ * q_par/q_per, the Carroll growth factor / Ω_m(z)^0.55 growth rate for df, and
+ * the `rms_phase_detrend` estimator for dgam. The ShapeFit template sliders do
+ * not enter the extraction: only n_varied (the definition of m) depends on
+ * whether the template δn slider is non-zero.
+ */
+export interface ExtractedShapeFitParams {
+  dm: number;
+  dn: number;
+  dA: number;
+  dc: number;
+  deps: number;
+  dgam: number;
+  df: number;
+  qpar: number;
+  qper: number;
+}
+
+export function extractShapeFitParams(
+  k: number[],
+  pk: number[],
+  pknow: number[],
+  cosmo: CosmoParams,
+  kRef: number[],
+  pkRef: number[],
+  pknowRef: number[],
+  cosmoRef: CosmoParams,
+  kp: number = 0.03,
+  nVaried: boolean = false,
+  z: number = 0
+): ExtractedShapeFitParams {
+  const omegaMNow = totalMatterOmega(cosmo);
+  const omegaMFid = totalMatterOmega(cosmoRef);
+  const rdNow = soundHorizonRD(cosmo);
+  const rdFid = soundHorizonRD(cosmoRef);
+  const s = rdNow / rdFid;
+  const kpNow = kp / s;
+
+  const nRemovalNow = nVaried ? cosmo.n_s : 0;
+  const nRemovalFid = nVaried ? cosmoRef.n_s : 0;
+
+  // dm: slope difference at the dilated pivot (shape-only slope when n_varied).
+  const slopeNow = logSlopeAt(k, pknow, kpNow, nRemovalNow);
+  const slopeFid = logSlopeAt(kRef, pknowRef, kp, nRemovalFid);
+  const dm = slopeNow - slopeFid;
+
+  // dn: primordial spectral-index difference.
+  const dn = cosmo.n_s - cosmoRef.n_s;
+
+  // dc: second log-derivative difference of the no-wiggle spectrum at the pivot.
+  const dc = logCurvatureAt(k, pknow, kpNow, nRemovalNow) -
+             logCurvatureAt(kRef, pknowRef, kp, nRemovalFid);
+
+  // deps: tilt-free turnover shift plus the BAO dilation ln(s).
+  const deps = logTurnoverScale(k, pknow, cosmo.n_s) -
+               logTurnoverScale(kRef, pknowRef, cosmoRef.n_s) +
+               Math.log(s);
+
+  // dgam: rms_phase_detrend estimator from desilike/theories/galaxy_clustering/wiggle.py.
+  const xGam = geomspace(0.04 * rdFid, 0.35 * rdFid, 200);
+  const lnKNow = k.map(Math.log);
+  const lnWFidFine = pkRef.map((p, i) => Math.log(p) - Math.log(pknowRef[i]));
+  const lnWNowFine = pk.map((p, i) => Math.log(p) - Math.log(pknow[i]));
+  const lnKFid = kRef.map(Math.log);
+
+  const logKFidGam = xGam.map(v => Math.log(v / rdFid));
+  const lwFidRaw = logKFidGam.map(lk => interpLinearSorted(lnKFid, lnWFidFine, lk));
+  const lwFid = detrendCubic(logKFidGam, lwFidRaw);
+  const rmsFid = Math.sqrt(lwFid.reduce((acc, v) => acc + v * v, 0) / lwFid.length);
+
+  const logKNowGam = xGam.map(v => Math.log(v / rdNow));
+  const lwNowRaw = logKNowGam.map(lk => interpLinearSorted(lnKNow, lnWNowFine, lk));
+  const lwNow = detrendCubic(logKNowGam, lwNowRaw);
+  const rmsNow = Math.sqrt(lwNow.reduce((acc, v) => acc + v * v, 0) / lwNow.length);
+  const dgam = rmsFid > 0 ? rmsNow / rmsFid - 1 : 0;
+
+  // Ap = P_now(kp/s) / s^3; dA = Ap / Ap_fid; df = (f sqrt(Ap)) / (f sqrt(Ap))_fid.
+  const ApNow = interpLog(k, pknow, kpNow) / (s * s * s);
+  const ApFid = interpLog(kRef, pknowRef, kp);
+  const dA = ApNow / ApFid;
+  const fNow = growthRateF(z, omegaMNow);
+  const fFid = growthRateF(z, omegaMFid);
+  const df = (fNow * Math.sqrt(ApNow)) / (fFid * Math.sqrt(ApFid));
+
+  // BAO distance ratios (BAOTheory): qpar = (DH/rd)/(DH/rd)_fid, qper = (DM/rd)/(DM/rd)_fid.
+  // Use a tiny redshift at z = 0 so D_M = 0 does not give 0/0; the z -> 0 limit is well defined.
+  const zDist = Math.max(z, 1e-5);
+  const DHnow = (C_LIGHT_KM_S / 100) / efuncLCDM(zDist, omegaMNow);
+  const DHfid = (C_LIGHT_KM_S / 100) / efuncLCDM(zDist, omegaMFid);
+  const DMnow = comovingDistanceMpc(zDist, omegaMNow);
+  const DMfid = comovingDistanceMpc(zDist, omegaMFid);
+  const qpar = (DHnow / rdNow) / (DHfid / rdFid);
+  const qper = (DMnow / rdNow) / (DMfid / rdFid);
+
+  return { dm, dn, dA, dc, deps, dgam, df, qpar, qper };
+}
+
+/**
+ * Compute the tangent line to P(k) at pivot kp in log-log space.
+ * The line passes through P(kp) and has the local log-slope of the curve,
+ * so it is geometrically tangent to the plotted spectrum.
+ */
+function computeTangentLine(k_arr: number[], pk_arr: number[], kp: number): number[] {
+  const eps = 0.01;
+  const kPlus = kp * (1 + eps);
+  const kMinus = kp * (1 - eps);
+  const lnP0 = Math.log(interpLog(k_arr, pk_arr, kp));
+  const lnPPlus = Math.log(interpLog(k_arr, pk_arr, kPlus));
+  const lnPMinus = Math.log(interpLog(k_arr, pk_arr, kMinus));
+  const slope = (lnPPlus - lnPMinus) /
+    (Math.log(kPlus) - Math.log(kMinus));
+
+  return k_arr.map(ki => Math.exp(lnP0 + slope * (Math.log(ki) - Math.log(kp))));
 }
 
 export function computePowerSpectrum(
@@ -514,7 +808,8 @@ export function computePowerSpectrum(
   const { pk: pk_z0, pknow: pknow_z0 } = applyShapeFit(k_wide, pk_fid_z0, pknow_fid_z0_norm, shapefit);
   
   // Scale to redshift z
-  const Dz = growthD(z, cosmo.omega_m);
+  const omega_m = totalMatterOmega(cosmo);
+  const Dz = growthD(z, omega_m);
   const Dz2 = Dz * Dz;
   
   // Apply growth rate modification from df
@@ -541,11 +836,17 @@ export function computePowerSpectrum(
   const pk_nl = k_display.map(ki => interpLog(k_wide, pk_nl_wide, ki));
   
   // Growth rate (modified by ShapeFit df and dA)
-  const f0 = growthRateF(z, cosmo.omega_m);
+  const f0 = growthRateF(z, omega_m);
   const f = f0 * shapefit.df / Math.sqrt(shapefit.dA);
   
   // sigma8 at z
   const sigma8_z = cosmo.sigma8 * Dz;
+  
+  // Tangent lines at pivot k_p. Drawn against the same curves as the plot:
+  // no-wiggle template P_now(k) for linear, and the nonlinear spectrum.
+  const kp = shapefit.kp;
+  const tangent = computeTangentLine(k_display, pknow, kp);
+  const tangent_nl = computeTangentLine(k_display, pk_nl, kp);
   
   return {
     k: k_display,
@@ -563,6 +864,8 @@ export function computePowerSpectrum(
     kPk3: k_display.map((ki, i) => ki * ki * ki * pk[i] / (2 * Math.PI * Math.PI)),
     kPk3_nl_fid: k_display.map((ki, i) => ki * ki * ki * pk_nl_fid[i] / (2 * Math.PI * Math.PI)),
     kPk3_nl: k_display.map((ki, i) => ki * ki * ki * pk_nl[i] / (2 * Math.PI * Math.PI)),
+    tangent,
+    tangent_nl,
     f,
     sigma8_z,
   };
@@ -588,7 +891,7 @@ function computeTreeLevelBispectrumGeofpt(
   z: number,
   basis: 'scoccimarro' | 'sugiyama'
 ): number[] {
-  const f = growthRateF(z, cosmo.omega_m);
+  const f = growthRateF(z, totalMatterOmega(cosmo));
   const b1 = 1.0; // Linear bias = 1 (matter)
   const b2 = 0.0; // Second-order bias = 0
   const bs = 0.0; // Tidal bias = 0
