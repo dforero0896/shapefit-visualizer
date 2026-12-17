@@ -131,7 +131,7 @@ export default function App() {
   const [plotMode, setPlotMode] = useState<'pk' | 'kpk' | 'dkpk'>('kpk');
   const [useNonlinear, setUseNonlinear] = useState(false);
   const [showSweep, setShowSweep] = useState(false);
-  const [sweepParam, setSweepParam] = useState('omega_m');
+  const [sweepParam, setSweepParam] = useState('omega_cdm');
   const [sweepType, setSweepType] = useState<'cosmo' | 'shapefit'>('cosmo');
   const [showTangent, setShowTangent] = useState(false);
   const [modeTab, setModeTab] = useState<'template' | 'extraction'>('template');
@@ -139,6 +139,13 @@ export default function App() {
   const result = useMemo(() => {
     return computePowerSpectrum(cosmo, shapefit, redshift);
   }, [cosmo, shapefit, redshift]);
+
+  // Fixed Planck 2018 fiducial reference for ShapeFit parameter extraction.
+  // Computed only while in Extraction Mode.
+  const extractionRef = useMemo(() => {
+    if (modeTab !== 'extraction') return null;
+    return computePowerSpectrum({ ...DEFAULT_COSMO }, { ...DEFAULT_SHAPEFIT }, redshift);
+  }, [modeTab, redshift]);
 
   const updateCosmo = useCallback((key: keyof CosmoParams, value: number) => {
     setCosmo(prev => ({ ...prev, [key]: value }));
@@ -223,7 +230,7 @@ export default function App() {
     const nLines = 8; // Reduced from 12 for better performance
     const paramRanges: Record<string, { min: number; max: number; label: string }> = {
       // Cosmological parameters
-      omega_m: { min: 0.2, max: 0.4, label: 'Ω_m' },
+      omega_cdm: { min: 0.15, max: 0.35, label: 'Ω_cdm' },
       omega_b: { min: 0.03, max: 0.07, label: 'Ω_b' },
       h: { min: 0.55, max: 0.8, label: 'h' },
       n_s: { min: 0.85, max: 1.1, label: 'n_s' },
@@ -308,13 +315,27 @@ export default function App() {
     return { lines: sweepData.lines, combinedData: ratioData };
   }, [showSweep, sweepData]);
 
-  // Extract ShapeFit parameters from cosmological power spectrum
+  // Extract ShapeFit parameters from the unmodified linear spectra of the
+  // current cosmology relative to the fixed Planck 2018 fiducial reference,
+  // following desilike ShapeFitTheory. The template sliders only enter via
+  // n_varied (whether the template delta_n is non-zero).
   const extractedParams = useMemo(() => {
-    if (modeTab !== 'extraction') return null;
-    
-    const { k, pk, pk_fid } = result;
-    return extractShapeFitParams(k, pk, k, pk_fid, shapefit.kp);
-  }, [result, modeTab, shapefit.kp]);
+    if (modeTab !== 'extraction' || !extractionRef) return null;
+
+    return extractShapeFitParams(
+      result.k,
+      result.pk_fid,
+      result.pknow_fid,
+      cosmo,
+      extractionRef.k,
+      extractionRef.pk_fid,
+      extractionRef.pknow_fid,
+      DEFAULT_COSMO,
+      shapefit.kp,
+      shapefit.dn !== 0,
+      redshift
+    );
+  }, [result, extractionRef, modeTab, cosmo, shapefit.kp, shapefit.dn, redshift]);
 
   const plotLabel = (useNonlinear ? 'Nonlinear ' : 'Linear ') + 
                     (plotMode === 'pk' ? 'P(k) [(Mpc/h)³]' :
@@ -372,9 +393,12 @@ export default function App() {
                 </button>
               </div>
               
-              <Slider label="Ω_m" value={cosmo.omega_m} min={0.1} max={0.6} step={0.005}
-                onChange={(v) => updateCosmo('omega_m', v)}
-                latex="Ω<sub>m</sub>" description="Total matter density (CDM + baryons)" />
+              <Slider label="Ω_cdm" value={cosmo.omega_cdm} min={0.05} max={0.55} step={0.005}
+                onChange={(v) => updateCosmo('omega_cdm', v)}
+                latex="Ω<sub>cdm</sub>" description="Cold dark matter density (total matter Ω_m = Ω_cdm + Ω_b)" />
+              <div className="flex items-center justify-between text-xs text-gray-400 mt-1 mb-3 px-1">
+                <span>Ω_m = Ω_cdm + Ω_b = {(cosmo.omega_cdm + cosmo.omega_b).toFixed(4)}</span>
+              </div>
               <Slider label="Ω_b" value={cosmo.omega_b} min={0.01} max={0.1} step={0.001}
                 onChange={(v) => updateCosmo('omega_b', v)}
                 latex="Ω<sub>b</sub>" description="Baryon density parameter" />
@@ -467,7 +491,7 @@ export default function App() {
                   <div className="mt-1">q<sub>ap</sub> = (q<sub>∥</sub> · q<sub>⊥</sub><sup>2</sup>)<sup>1/3</sup></div>
                   <div className="mt-1">T(k) = exp[δm/a · tanh(a·ln(k·q<sub>ap</sub>/k<sub>p</sub>))</div>
                   <div className="ml-4">+ δn·ln(k·q<sub>ap</sub>/k<sub>p</sub>)</div>
-                  <div className="ml-4">+ δc/(2a²) · tanh²(a·ln(k·q<sub>ap</sub>/k<sub>p</sub>))]</div>
+                  <div className="ml-4">+ (δc/2) · ln²(k·q<sub>ap</sub>/k<sub>p</sub>)]</div>
                   <div className="mt-2 mb-1 text-gray-400">Full P(k) (anisotropic AP):</div>
                   <div>P(k) = ½∫P(k,μ)dμ</div>
                   <div className="mt-1">k'(μ) = k·√[(μ/q<sub>∥</sub>)² + ((1-μ²)/q<sub>⊥</sub>)²]</div>
@@ -634,48 +658,77 @@ export default function App() {
             <div className="bg-gray-800 rounded-xl border border-gray-700 p-4 mb-4 shadow-xl">
               <h3 className="text-sm font-semibold text-gray-300 mb-3 flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Extracted ShapeFit Parameters
+                Extracted ShapeFit Parameters (desilike ShapeFitTheory)
               </h3>
               <p className="text-xs text-gray-400 mb-4">
-                These parameters are extracted from the cosmological power spectrum by comparing it to the fiducial spectrum.
-                Modify the cosmological parameters in the left panel to see how the extracted ShapeFit parameters change.
+                Extracted from the <span className="text-gray-300">unmodified</span> linear power spectra of the current
+                cosmology relative to the fixed Planck 2018 fiducial (Ω<sub>cdm</sub>=0.26138, Ω<sub>b</sub>=0.04922,
+                total Ω<sub>m</sub>=0.3106, h=0.6766, n<sub>s</sub>=0.9665, σ<sub>8</sub>=0.8102), following desilike&apos;s
+                <code>ShapeFitTheory</code>.
+                ShapeFit template sliders do not enter the extraction — only whether the template δn slider is non-zero
+                selects <code>n_varied</code>. Template values are shown for comparison; purely cosmological parameters
+                such as δn are expected to respond to cosmology, not to template modifications.
               </p>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δm (log-slope at k_p)</div>
+                  <div className="text-xs text-gray-400 mb-1">δm (slope diff at k<sub>p</sub>/s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dm.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dm.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δn (spectral index shift)</div>
+                  <div className="text-xs text-gray-400 mb-1">δn (n<sub>s</sub> − n<sub>s,fid</sub>)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dn.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dn.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δA (amplitude at k_p)</div>
+                  <div className="text-xs text-gray-400 mb-1">δA (A<sub>p</sub>/A<sub>p,fid</sub>, A<sub>p</sub>=P<sub>now</sub>(k<sub>p</sub>/s)/s³)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dA.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dA.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δc (curvature at k_p)</div>
+                  <div className="text-xs text-gray-400 mb-1">δc (curvature diff at k<sub>p</sub>/s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dc.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dc.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δε (equality scale shift)</div>
+                  <div className="text-xs text-gray-400 mb-1">δε (turnover shift + ln s)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.deps.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.deps.toFixed(4)}</div>
                 </div>
                 <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
-                  <div className="text-xs text-gray-400 mb-1">δγ (wiggle depth)</div>
+                  <div className="text-xs text-gray-400 mb-1">δγ (phase-detrended RMS wiggle depth − 1)</div>
                   <div className="text-lg font-mono text-emerald-400">{extractedParams.dgam.toFixed(4)}</div>
                   <div className="text-xs text-gray-500 mt-1">Template: {shapefit.dgam.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">δf (growth rate × amplitude)</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.df.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.df.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">q<sub>∥</sub> = (D<sub>H</sub>/r<sub>d</sub>) ratio</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.qpar.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.qpar.toFixed(4)}</div>
+                </div>
+                <div className="bg-gray-900 rounded-lg p-3 border border-gray-600">
+                  <div className="text-xs text-gray-400 mb-1">q<sub>⊥</sub> = (D<sub>M</sub>/r<sub>d</sub>) ratio</div>
+                  <div className="text-lg font-mono text-emerald-400">{extractedParams.qper.toFixed(4)}</div>
+                  <div className="text-xs text-gray-500 mt-1">Template: {shapefit.qper.toFixed(4)}</div>
                 </div>
               </div>
               <div className="mt-4 p-3 bg-gray-900 rounded-lg border border-gray-600">
                 <p className="text-xs text-gray-400">
-                  <span className="text-emerald-400 font-semibold">Note:</span> The extracted parameters show how the cosmological power spectrum 
-                  deviates from the fiducial template. Positive δm means the spectrum is steeper at k_p, while negative δm means it's shallower.
+                  <span className="text-emerald-400 font-semibold">Method:</span> s = r<sub>d</sub>/r<sub>d,fid</sub> with the EH98 analytic
+                  r<sub>d</sub>; δm = m − m<sub>fid</sub> from the local no-wiggle log-slope at k<sub>p</sub>/s; δn = n<sub>s</sub> − n<sub>s,fid</sub>;
+                  δA, δf from A<sub>p</sub> and the growth rate f(z) ≈ Ω<sub>m</sub>(z)<sup>0.55</sup>; δc from the local second log-derivative at
+                  k<sub>p</sub>/s; δε from the tilt-free turnover plus ln s; δγ from <code>rms_phase_detrend</code> over x = k r<sub>d</sub>;
+                  q<sub>∥</sub>, q<sub>⊥</sub> from flat-ΛCDM distances divided by r<sub>d</sub>.
+                </p>
+                <p className="text-xs text-gray-400 mt-2">
+                  <span className="text-emerald-400 font-semibold">n_varied</span> ={' '}
+                  <span className="font-mono">{shapefit.dn !== 0 ? 'True' : 'False'}</span>{' '}
+                  (template δn slider {shapefit.dn !== 0 ? '≠ 0' : '= 0'}). With n_varied = False, δm includes any n<sub>s</sub> shift;
+                  with n_varied = True, the primordial tilt is divided out of m and carried by δn.
                 </p>
               </div>
             </div>
@@ -707,7 +760,7 @@ export default function App() {
                       value={sweepType}
                       onChange={(e) => {
                         setSweepType(e.target.value as 'cosmo' | 'shapefit');
-                        setSweepParam(e.target.value === 'cosmo' ? 'omega_m' : 'dm');
+                        setSweepParam(e.target.value === 'cosmo' ? 'omega_cdm' : 'dm');
                       }}
                       className="text-xs bg-gray-700 border border-gray-600 rounded px-2 py-1 text-gray-300"
                     >
@@ -724,7 +777,7 @@ export default function App() {
                     >
                       {sweepType === 'cosmo' ? (
                         <>
-                          <option value="omega_m">Ω_m</option>
+                          <option value="omega_cdm">Ω_cdm</option>
                           <option value="omega_b">Ω_b</option>
                           <option value="h">h</option>
                           <option value="n_s">n_s</option>
@@ -1011,7 +1064,7 @@ function CosmoEffectPlot({ cosmo, plotMode }: { cosmo: CosmoParams; plotMode: st
           <Line type="monotone" dataKey="ratio" stroke="#60A5FA" strokeWidth={2} dot={false} />
         </LineChart>
       </ResponsiveContainer>
-      <p className="text-xs text-gray-500 mt-1">Ratio vs Planck 2018 fiducial (Ω_m=0.31, h=0.68, n_s=0.97)</p>
+      <p className="text-xs text-gray-500 mt-1">Ratio vs Planck 2018 fiducial (Ω_cdm=0.261, Ω_b=0.049, Ω_m=0.31, h=0.677, n_s=0.967)</p>
     </div>
   );
 }

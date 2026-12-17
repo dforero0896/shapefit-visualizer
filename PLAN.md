@@ -13,11 +13,11 @@ Add two new features to better visualize and understand ShapeFit parameters:
 
 ### Task 1.2: Compute tangent line data ✅
 - [x] In `powerSpectrum.ts`, compute tangent at pivot k_p:
-  - Evaluate P_now(k) at k_p
-  - Use δm as the log-slope (from ShapeFit parameters)
+  - Evaluate the plotted curve at k_p (`pknow` linear / `pk_nl` nonlinear)
+  - Compute its local log-slope `(d ln P / d ln k)|_{k_p}` numerically
   - Generate tangent line points in log-log space:
     ```
-    ln P_tangent(k) = ln P_now(k_p) + δm * (ln k - ln k_p)
+    ln P_tangent(k) = ln P_now(k_p) + (d ln P_now / d ln k)|_{k_p} * (ln k - ln k_p)
     ```
   - Convert back to linear space for plotting
 - [x] Return tangent data in `PowerSpectrumResult` interface (tangent, tangent_nl)
@@ -29,9 +29,9 @@ Add two new features to better visualize and understand ShapeFit parameters:
 - [x] Tangent line extends across visible k range
 
 ### Task 1.4: Test tangent visualization ✅
-- [x] Verify tangent passes through P_now(k_p)
-- [x] Check that changing δm slider updates tangent slope
-- [x] Confirm tangent slope matches δm value
+- [x] Verify tangent passes through the plotted curve at k_p
+- [x] Check that changing δm slider tilts the tangent (template steepening at pivot)
+- [x] Confirm tangent slope matches the local slope of the plotted spectrum
 - [x] Works with both linear and nonlinear spectra
 
 ---
@@ -44,29 +44,33 @@ Add two new features to better visualize and understand ShapeFit parameters:
 - [x] Show extracted parameters panel in "Extraction Mode"
 
 ### Task 2.2: Implement parameter extraction functions ✅
-- [x] In `powerSpectrum.ts`, added `extractShapeFitParams()`:
-  - **Input**: cosmological P(k) curve, fiducial P_fid(k), pivot k_p
-  - **Output**: extracted ShapeFit parameters
-  
-  Extraction logic implemented:
-  - **δm**: Compute d ln P / d ln k at k_p (numerical derivative with ε=0.01)
-  - **δn**: Fit overall slope in k=[0.01, 0.1] range, compare to fiducial
-  - **δA**: P(k_p) / P_fid(k_p) (amplitude ratio at pivot)
-  - **δc**: Second derivative d²ln P / d(ln k)² at k_p
-  - **δε**: Shift in equality scale (from turnover position of k³P(k))
-  - **δγ**: Set to 0 (simplified, full implementation would extract wiggle amplitude)
+- [x] In `powerSpectrum.ts`, added `extractShapeFitParams()` following desilike's `ShapeFitTheory`:
+  - **Input**: unmodified linear P(k) and P_now(k) of the current cosmology, fixed fiducial reference (`DEFAULT_COSMO`) spectra, cosmology parameters, pivot k_p, n_varied flag, redshift
+  - **Output**: extracted ShapeFit parameters (δm, δn, δA, δc, δε, δγ, δf, q∥, q⊥)
+
+  Extraction logic implemented (cosmology-only, ShapeFitTheory definitions):
+  - **s = r_d/r_d,fid** from the EH98 analytic sound-horizon approximation
+  - **δm**: local no-wiggle log-slope difference at k_p/s, `m − m_fid`; with `n_varied` the primordial P(k)·k tilt is divided out first
+  - **δn**: `n_s − n_s,fid` (primordial spectral index difference, purely cosmological)
+  - **δA**: `A_p/A_p,fid` with `A_p = P_now(k_p/s)/s³`
+  - **δc**: local second log-derivative curvature difference at k_p/s
+  - **δε**: tilt-free turnover shift plus `ln s`
+  - **δγ**: `rms_phase_detrend` wiggle-depth estimator over phase x = k·r_d
+  - **δf**: growth-rate × amplitude ratio using f(z) ≈ Ω_m(z)^0.55
+  - **q∥, q⊥**: flat-ΛCDM D_H/r_d and D_M/r_d distance ratios
 
 ### Task 2.3: Add fiducial cosmology reference ✅
-- [x] Use pk_fid from computePowerSpectrum as reference
-- [x] Compare cosmological P(k) against fiducial template
+- [x] Compute fixed Planck 2018 reference (`DEFAULT_COSMO`, `DEFAULT_SHAPEFIT`) at the current redshift
+- [x] Compare the current linear spectrum against that fixed fiducial reference (no longer the same cosmology)
+- [x] Cosmological controls use Ω_cdm and Ω_b independently; all equations use total matter Ω_m = Ω_cdm + Ω_b
 
 ### Task 2.4: Real-time extraction display ✅
 - [x] When cosmological parameters change:
-  - Recompute P(k) with new cosmology
+  - Recompute unmodified linear spectra with the new cosmology
   - Extract ShapeFit parameters via extractShapeFitParams()
   - Update display with extracted values
 - [x] Show comparison: "Extracted: X" vs "Template: Y" for each parameter
-- [x] Display in 6 cards (δm, δn, δA, δc, δε, δγ) with emerald color scheme
+- [x] Display in 9 cards (δm, δn, δA, δc, δε, δγ, δf, q∥, q⊥) with emerald color scheme
 
 ### Task 2.5: Add visualization of extraction process ✅
 - [x] Display extracted parameters in card grid layout
@@ -76,8 +80,9 @@ Add two new features to better visualize and understand ShapeFit parameters:
 
 ### Task 2.6: Test extraction accuracy ✅
 - [x] Build successful with no errors
-- [x] Extraction updates in real-time as cosmology changes
-- [x] Parameters show reasonable values
+- [x] Null cosmology + fiducial gives δm=δn=δc=δε=δγ=0, δA=δf=q∥=q⊥=1
+- [x] Template slider modifications do not change extracted values (except n_varied switch)
+- [x] Extracted values update in real-time as cosmology changes and follow physical trends
 - [x] UI clearly distinguishes extracted vs template values
 
 ---
@@ -86,25 +91,23 @@ Add two new features to better visualize and understand ShapeFit parameters:
 
 ### Mathematical Details
 
-**δm extraction**:
+**ShapeFitTheory extraction** (desilike `ShapeFitTheory`, `s = r_d/r_d,fid`, `L = ln(k/k_p)`):
 ```typescript
-// At pivot k_p, compute log-derivative
-const dlnPdlnk = (lnP(k_p + ε) - lnP(k_p - ε)) / (2ε)
-// This equals δm by definition
+// rd: EH98 analytic sound horizon
+//   s = 44.5 ln(9.83/(Ω_m h²)) / sqrt(1 + 10 (Ω_b h²)^0.75) [Mpc]
+//
+// δm = m - m_fid
+//   m = d ln P_now^eff / d ln k |_{k_p/s},   P_now^eff = P_now / (P_prim k) if n_varied
+// δn = n_s - n_s,fid
+// δA = A_p / A_p,fid,   A_p = P_now(k_p/s) / s³
+// δc = d² ln P_now^eff / d (ln k)² |_{k_p/s} - fiducial curvature
+// δε = ln[k_turn(P_now, n_s) / k_turn(P_now,fid, n_s,fid)] + ln s
+//   k_turn: zero of the log-slope of P_now(k) k^{-(n_s-1)}
+// δγ = rms_x(ln W - poly3[ln W]) / rms_x,fid - 1,  x = k r_d,  W = P/P_now
+// δf = (f sqrt(A_p)) / (f sqrt(A_p))_fid,   f ≈ Ω_m(z)^0.55
+// q∥ = (D_H/r_d)/(D_H/r_d)_fid,  q⊥ = (D_M/r_d)/(D_M/r_d)_fid
 ```
-
-**δc extraction** (curvature):
-```typescript
-// Second derivative at k_p
-const d2lnPdlnk2 = (lnP(k_p + ε) - 2*lnP(k_p) + lnP(k_p - ε)) / ε²
-// This equals δc
-```
-
-**δε extraction** (equality shift):
-```typescript
-// Find turnover k_eq where dP/dk = 0
-// δε = ln(k_eq / k_eq_fid)
-```
+The forward template uses `tilt = exp[δm/a·tanh(aL) + δn·L + (δc/2)·L²]`, matching current desilike `ShapeFitSpectrum2Template`. This extraction intentionally does not invert the template: it is the cosmology-to-ShapeFit map, so template modifications are not recovered (purely cosmological parameters such as δn reflect the cosmology). `n_varied = True` when the template δn slider is non-zero, changing m to the shape-only slope.
 
 ### UI/UX Considerations
 
@@ -130,15 +133,16 @@ const d2lnPdlnk2 = (lnP(k_p + ε) - 2*lnP(k_p) + lnP(k_p - ε)) / ε²
 
 ### Phase 1 (Tangent):
 - ✅ Tangent line visible when toggled
-- ✅ Tangent slope matches δm value
-- ✅ Tangent passes through P(k_p)
+- ✅ Tangent slope matches the local slope of the plotted curve
+- ✅ Tangent passes through the plotted curve at k_p
 - ✅ Updates in real-time with parameter changes
 
 ### Phase 2 (Extraction):
 - ✅ Can switch between Template and Extraction modes
 - ✅ Extracted parameters update in real-time
-- ✅ Extracted δm matches visual tangent slope
+- ✅ Extracted parameters follow desilike ShapeFitTheory definitions
 - ✅ Parameter trends make physical sense
+- ✅ Template modifications do not leak into extracted cosmology parameters
 - ✅ Clear UI showing both extracted and template values
 
 ---
@@ -149,4 +153,4 @@ const d2lnPdlnk2 = (lnP(k_p + ε) - 2*lnP(k_p) + lnP(k_p - ε)) / ε²
 - Show parameter correlations
 - Export extracted parameters
 - Compare with DESI best-fit values
-- Add more sophisticated extraction (MCMC-like)
+- Use a Boltzmann no-wiggle spectrum (cosmoprimo/CLASS) instead of EH98+Syren for extraction
